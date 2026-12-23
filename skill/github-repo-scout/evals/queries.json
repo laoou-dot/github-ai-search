@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "description": "github-repo-scout 评测集：每条查询给出人工认可的参考仓库（任一命中即算成功），用于回归打分推荐的准确率与 token 消耗。",
+  "top_k": 4,
+  "queries": [
+    {
+      "id": "pdf2md",
+      "query": "Python 把 PDF 转成 Markdown",
+      "lang": "",
+      "expected": ["datalab-to/marker", "microsoft/markitdown", "pymupdf/pymupdf"]
+    },
+    {
+      "id": "local_rag",
+      "query": "本地知识库 RAG 检索问答",
+      "lang": "",
+      "expected": ["infiniflow/ragflow", "chatchat-space/langchain-chatchat", "zylon-ai/private-gpt", "quivrhq/quivr", "langchain-ai/langchain", "labring/fastgpt"]
+    },
+    {
+      "id": "mcp_server",
+      "query": "Python 写一个 MCP 服务器",
+      "lang": "python",
+      "expected": ["modelcontextprotocol/python-sdk", "prefecthq/fastmcp", "jlowin/fastmcp", "modelcontextprotocol/servers"]
+    },
+    {
+      "id": "youtube_dl",
+      "query": "命令行下载 YouTube 视频",
+      "lang": "",
+      "expected": ["yt-dlp/yt-dlp", "ytdl-org/youtube-dl", "iawia002/lux", "yutto-dev/yutto"]
+    },
+    {
+      "id": "browser_auto",
+      "query": "Python 浏览器自动化测试",
+      "lang": "python",
+      "expected": ["microsoft/playwright-python", "seleniumhq/selenium", "microsoft/playwright", "seleniumbase/seleniumbase"]
+    },
+    {
+      "id": "agent_orchestration",
+      "query": "构建 LLM Agent 工作流编排框架",
+      "lang": "python",
+      "expected": ["langchain-ai/langgraph", "langchain-ai/langchain", "microsoft/autogen", "crewaiinc/crewai", "geekan/metagpt", "openai/openai-agents-python"]
+    },
+    {
+      "id": "pydantic_validation",
+      "query": "Python 数据模型校验库",
+      "lang": "python",
+      "expected": ["pydantic/pydantic", "marshmallow-code/marshmallow", "python-attrs/attrs", "jcrist/msgspec", "agronholm/typeguard"]
+    },
+    {
+      "id": "markdown_notes",
+      "query": "开源 Markdown 笔记与知识管理软件",
+      "lang": "",
+      "expected": ["logseq/logseq", "siyuan-note/siyuan", "appflowy-io/appflowy", "laurent22/joplin", "toeverything/affine", "usememos/memos"]
+    },
+    {
+      "id": "terminal_progress",
+      "query": "Python 终端进度条库",
+      "lang": "python",
+      "expected": ["tqdm/tqdm", "textualize/rich", "rsalmei/alive-progress", "verigak/progress"]
+    },
+    {
+      "id": "whisper_stt",
+      "query": "本地语音转文字 Whisper",
+      "lang": "",
+      "expected": ["openai/whisper", "systran/faster-whisper", "ggml-org/whisper.cpp", "m-bain/whisperx"]
+    }
+  ]
+}
