@@ -23,7 +23,13 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from openai import AsyncOpenAI
+from openai import (
+    AsyncOpenAI,
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    RateLimitError,
+)
 
 import config
 import lessons
@@ -201,7 +207,7 @@ def get_client() -> AsyncOpenAI:
             api_key=config.DEEPSEEK_API_KEY,
             base_url=config.DEEPSEEK_BASE_URL,
             timeout=120.0,
-            max_retries=1,
+            max_retries=2,
             # 部分环境里 brotli/brotlicffi 版本较旧，与 HTTP 客户端的 Brotli 解压不兼容
             # （报错：Decompressor.decompress() got an unexpected keyword argument 'output_buffer_limit'）。
             # 显式声明只接受 gzip/deflate，服务端就不会返回 br 压缩，从根上绕开该问题。
@@ -212,6 +218,19 @@ def get_client() -> AsyncOpenAI:
 
 def sse(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def friendly_error(exc: Exception) -> str:
+    """把底层网络/鉴权异常翻译成用户看得懂的提示（APITimeoutError 是 APIConnectionError 的子类，需先判断）。"""
+    if isinstance(exc, APITimeoutError):
+        return "服务出错：模型响应超时，请稍后重试，或把问题描述得更具体一些。"
+    if isinstance(exc, APIConnectionError):
+        return "服务出错：连接模型服务失败（网络抖动或代理异常）。已自动重试仍失败，请等几秒后再点一次搜索。"
+    if isinstance(exc, RateLimitError):
+        return "服务出错：模型接口限流（429），请等几十秒后再试。"
+    if isinstance(exc, AuthenticationError):
+        return "服务出错：模型 API Key 无效或已过期，请检查 .env 中的 DEEPSEEK_API_KEY。"
+    return f"服务出错：{exc.__class__.__name__}: {exc}"
 
 
 # 最后一轮（不再提供工具）时追加的提醒：有些模型会忍不住继续输出工具调用标记
@@ -613,7 +632,7 @@ async def run_agent(
         yield sse({"type": "done"})
     except Exception as exc:  # 模型/网络异常统一兜底
         logging.exception("agent error")
-        yield sse({"type": "error", "message": f"服务出错：{exc.__class__.__name__}: {exc}"})
+        yield sse({"type": "error", "message": friendly_error(exc)})
 
 
 def _days_ago(date_text: str) -> int | None:
@@ -948,7 +967,7 @@ async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> 
         yield sse({"type": "done"})
     except Exception as exc:
         logging.exception("score error")
-        yield sse({"type": "error", "message": f"服务出错：{exc.__class__.__name__}: {exc}"})
+        yield sse({"type": "error", "message": friendly_error(exc)})
 
 
 @app.get("/")
