@@ -11,10 +11,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
 import re
+import sys
 import time
 from typing import Any, AsyncIterator
 
@@ -32,8 +34,19 @@ from openai import (
 )
 
 import config
+import env_probe
 import lessons
 from github_tools import TOOL_IMPL, TOOL_LABELS, TOOL_SCHEMAS, GitHubError
+
+# 复用 Skill 里的仓库静态探测（依赖清单 / 示例 / GPU / API Key / 外部服务）
+_SCOUT_SCRIPTS = config.BASE_DIR / "skill" / "github-repo-scout" / "scripts"
+if str(_SCOUT_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCOUT_SCRIPTS))
+try:
+    import probe as repo_probe  # type: ignore
+except Exception:  # pragma: no cover - Skill 目录缺失时降级为不做静态探测
+    repo_probe = None
+    logging.getLogger(__name__).warning("probe.py 不可用，跳过仓库静态门槛探测")
 
 logging.basicConfig(level=logging.WARNING)
 
@@ -94,7 +107,7 @@ SCORE_PROMPT = """你是「GitHub 选型评审助手」。用户想实现某个�
 3. 你不需要写用户看的回答，也不要输出正文或过渡语；收集完信息后直接停止调用工具即可，系统会自动为候选项目打分。
 4. 只能依据工具返回的真实数据，不要编造仓库。"""
 
-SCORE_JSON_PROMPT = """你是开源项目选型评审专家。根据候选仓库的元数据（部分包含 README 摘要），针对用户需求为每个候选打分、点评并给出推荐。
+SCORE_JSON_PROMPT = """你是开源项目选型评审专家。根据候选仓库的元数据（含 README 摘要、runnability 静态探测结果）和用户本机环境（用户环境），针对用户需求为每个候选打分、点评并给出推荐。
 
 评分维度（满分 100）：
 - fit 需求匹配度（0-30）：功能是否正好覆盖用户要做的需求
@@ -102,6 +115,16 @@ SCORE_JSON_PROMPT = """你是开源项目选型评审专家。根据候选仓库
 - activity 维护活跃度（0-20）：最近更新时间、是否仍在维护
 - learnability 易读与教学价值（0-15）：文档清晰度、代码规模与结构是否适合当参考
 - usability 易上手度（0-15）：依赖复杂度、是否容易跑起来（越容易得分越高）
+
+runnability 字段（由脚本静态读取依赖清单/README 得到）的使用方法：
+- effort=low、依赖少、有示例、安装命令明确 → usability 可给高分；
+- requires_gpu=true、requires_api_key=true、external_services 非空、dep_weight=heavy、effort=high → usability 应明显扣分；
+- 这些隐藏门槛（GPU / API Key / Docker 等外部服务 / 重依赖）必须写进对应候选的 risks，不要漏报。
+
+用户环境（用户环境）的使用方法：
+- usability 要结合用户本机环境判断：例如用户环境 gpu.available=false 而项目 requires_gpu=true，应扣分并在 risks 写「你本机没有 GPU，需要云端或换项目」；
+- 用户没有 Docker 而项目依赖外部服务、缺少某个 API Key、重依赖未安装，都应在 risks 里明确写出缺什么；
+- 如果用户环境已经具备（有 GPU / 有 Docker / 已配置对应 Key / 已装重依赖），不要误报为风险，可在 pros 里提一句。
 
 输出必须是合法 JSON（不要 Markdown 代码块、不要额外文字）：
 {"summary":"2-3 句总体结论：哪个最值得参考、还有什么需要注意","recommended":"owner/name","candidates":[{"repo":"owner/name","fit":24,"popularity":16,"activity":18,"learnability":12,"usability":10,"reason":"1-2 句：为什么推荐或不推荐","pros":["优点1","优点2"],"risks":["风险或注意点1"],"best_for":"适合什么人/场景"}]}
@@ -906,6 +929,28 @@ async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> 
         candidates = list(pool.values())
         candidates.sort(key=lambda x: (0 if x.get("readme_used") else 1, -(x.get("stars") or 0)))
         candidates = candidates[:12]
+
+        # ---------- 2.5 静态门槛探测 + 本机环境匹配 ----------
+        # probe.py 只读仓库依赖清单/README（静态、不执行代码），给出依赖重量/示例/GPU/API Key/外部服务；
+        # env_probe 只读本机环境（不返回任何密钥取值），两者对比得到「对你」的上手结论。
+        env = await asyncio.to_thread(env_probe.collect)
+        if repo_probe is not None:
+            try:
+                probes = await asyncio.to_thread(
+                    repo_probe.probe_many,
+                    [(c["title"], c.get("language") or "") for c in candidates],
+                )
+                for c in candidates:
+                    run = repo_probe.compact(probes.get(c["title"].lower()))
+                    c["runnability"] = run
+                    c["env_fit"] = env_probe.match_run(run, env)
+            except Exception:
+                logging.exception("probe failed")
+        for c in candidates:
+            if not c.get("runnability"):
+                c["runnability"] = {"effort": "unknown"}
+                c["env_fit"] = env_probe.match_run(c["runnability"], env)
+
         scoring_input = []
         for c in candidates:
             entry = {
@@ -917,6 +962,7 @@ async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> 
                 "days_since_update": c.get("days_ago"),
                 "topics": c.get("topics"),
                 "description": c.get("description"),
+                "runnability": c.get("runnability") or {},
             }
             key = c["title"].lower()
             if key in readmes:
@@ -926,7 +972,18 @@ async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> 
         data: Any = None
         score_messages: list[dict[str, Any]] = [
             {"role": "system", "content": SCORE_JSON_PROMPT},
-            {"role": "user", "content": json.dumps({"用户需求": query, "今天": today, "候选仓库": scoring_input}, ensure_ascii=False)},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "用户需求": query,
+                        "今天": today,
+                        "用户环境": env_probe.compact(env),
+                        "候选仓库": scoring_input,
+                    },
+                    ensure_ascii=False,
+                ),
+            },
         ]
         for attempt in range(2):
             resp = await get_client().chat.completions.create(
@@ -991,6 +1048,12 @@ async def health() -> dict[str, Any]:
         "dimensions": SCORE_DIMENSIONS,
         "lessons": len(lessons.load()),
     }
+
+
+@app.get("/api/env")
+async def env_info(refresh: int = 0) -> dict[str, Any]:
+    """本机环境探测结果（不含任何密钥取值），前端用来展示「本机环境」并解释上手难度。"""
+    return await asyncio.to_thread(env_probe.collect, bool(refresh))
 
 
 @app.post("/api/chat")

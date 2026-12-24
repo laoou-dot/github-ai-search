@@ -156,6 +156,9 @@ CUSTOM_CSS = """
   .sc-lists ul { margin: 0; padding-left: 16px; }
   .sc-for { margin-top: 7px; font-size: .78rem; color: #8b98a9; }
   .sc-for b { color: #b6c2d1; }
+  .sc-diff { margin-top: 8px; padding: 7px 9px; border: 1px solid #1e2a38; border-radius: 8px; background: #141c27; font-size: .76rem; color: #b6c2d1; line-height: 1.55; }
+  .sc-diff-sub { color: #8b98a9; margin-top: 2px; }
+  .sc-diff-block { color: #f85149; margin-top: 2px; }
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
@@ -327,6 +330,22 @@ def score_card_html(it: dict[str, Any], rank: int) -> str:
         )
     days = it.get("days_ago")
     updated = esc(it.get("updated_at") or "-") + (f"（{days} 天前）" if days is not None else "")
+    run = it.get("runnability") or {}
+    fit = it.get("env_fit") or {}
+    diff_html = ""
+    if run.get("effort") or fit.get("verdict"):
+        eff_key = str(run.get("effort") or "unknown")
+        eff = {"low": "低", "medium": "中", "high": "高", "unknown": "未知"}.get(eff_key, "未知")
+        eff_col = {"low": "#3fb950", "medium": "#d29922", "high": "#f85149"}.get(eff_key, "#8b98a9")
+        reasons = "；".join((run.get("reasons") or [])[:3])
+        blockers = "；".join((fit.get("blockers") or [])[:2])
+        diff_html = (
+            f'<div class="sc-diff"><b style="color:{eff_col}">上手难度：{eff}</b>'
+            + (f' · {esc(fit.get("verdict"))}' if fit.get("verdict") else "")
+            + (f'<div class="sc-diff-sub">{esc(reasons)}</div>' if reasons else "")
+            + (f'<div class="sc-diff-block">需补齐：{esc(blockers)}</div>' if blockers else "")
+            + "</div>"
+        )
     return (
         f'<div class="sc-card{" rec" if it.get("recommended") else ""}">'
         f'<div class="sc-top"><span class="sc-rank">#{rank}</span>'
@@ -336,6 +355,7 @@ def score_card_html(it: dict[str, Any], rank: int) -> str:
         f'<div class="sc-tags">{tags}</div>'
         + (f'<div class="sc-reason">{esc(it.get("reason"))}</div>' if it.get("reason") else "")
         + "".join(bars)
+        + diff_html
         + lists
         + (f'<div class="sc-for"><b>适合：</b>{esc(it.get("best_for"))}</div>' if it.get("best_for") else "")
         + "</div>"
