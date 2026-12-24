@@ -1,0 +1,40 @@
+{
+  "name": "dsh-plugin-github-repo-scout",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness 插件：在左侧栏打开「GitHub 选型」面板，按需求检索开源项目并五维打分推荐",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh-plugin",
+    "github",
+    "skill"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "scripts",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "name": "GitHub 选型",
+    "category": "tools",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

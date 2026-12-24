@@ -1,0 +1,4 @@
+# DeepSeek Harness 插件：往 profile 配置树插入本插件
+- insert:
+    - id: dsh-plugin-github-repo-scout
+      name: dsh-plugin-github-repo-scout
