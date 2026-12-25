@@ -15,8 +15,10 @@ import asyncio
 import copy
 import json
 import logging
+import os
 import re
 import sys
+import threading
 import time
 from typing import Any, AsyncIterator
 
@@ -1116,6 +1118,189 @@ async def health() -> dict[str, Any]:
         "dimensions": SCORE_DIMENSIONS,
         "lessons": len(lessons.load()),
     }
+
+
+# ---------- 网页端历史问答（服务端持久化到 data/web_history.json） ----------
+_WEB_HISTORY_FILE = config.BASE_DIR / "data" / "web_history.json"
+_WEB_HISTORY_LIMIT = 30
+_WEB_HISTORY_LOCK = threading.RLock()
+
+
+def _clip_text(value: Any, limit: int) -> str:
+    return str(value or "")[:limit]
+
+
+def _clean_history_record(rec: Any) -> dict[str, Any] | None:
+    """只保留白名单字段并裁剪大小，避免把超大对象写进历史文件。"""
+    if not isinstance(rec, dict):
+        return None
+    query = _clip_text(rec.get("query"), 500).strip()
+    if not query:
+        return None
+    try:
+        rid = int(rec.get("id") or 0)
+    except (TypeError, ValueError):
+        rid = 0
+    if rid <= 0:
+        rid = int(time.time() * 1000)
+    mode = rec.get("mode") if rec.get("mode") in ("search", "teach", "score", "code") else "search"
+
+    def clean_items(raw: Any, limit: int) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if not isinstance(raw, list):
+            return out
+        keep = ("kind", "title", "url", "repo", "state", "is_pr", "stars", "forks", "language", "updated_at", "description", "ref")
+        for it in raw[:limit]:
+            if isinstance(it, dict):
+                out.append(
+                    {k: (_clip_text(it.get(k), 600) if isinstance(it.get(k), str) else it.get(k)) for k in keep if k in it}
+                )
+        return out
+
+    def clean_trace(raw: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if not isinstance(raw, list):
+            return out
+        for t in raw[:30]:
+            if not isinstance(t, dict):
+                continue
+            args = t.get("args") if isinstance(t.get("args"), dict) else {}
+            try:
+                args_txt = json.dumps(args, ensure_ascii=False)
+            except Exception:
+                args_txt = "{}"
+            out.append(
+                {
+                    "step": t.get("step"),
+                    "name": _clip_text(t.get("name"), 60),
+                    "label": _clip_text(t.get("label"), 80),
+                    "args": args if len(args_txt) <= 2000 else {"_truncated": args_txt[:2000]},
+                    "status": _clip_text(t.get("status"), 20),
+                    "count": t.get("count"),
+                    "error": _clip_text(t.get("error"), 300),
+                }
+            )
+        return out
+
+    score = rec.get("score")
+    if isinstance(score, dict):
+        try:
+            if len(json.dumps(score, ensure_ascii=False)) > 120000:
+                score = None
+        except Exception:
+            score = None
+    else:
+        score = None
+
+    try:
+        elapsed = round(float(rec.get("elapsed") or 0), 1)
+    except (TypeError, ValueError):
+        elapsed = 0.0
+    usage = rec.get("usage") if isinstance(rec.get("usage"), dict) else None
+    if usage is not None:
+        usage = {k: int(usage.get(k) or 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
+    turns: list[dict[str, str]] = []
+    if isinstance(rec.get("turns"), list):
+        for t in rec["turns"][:6]:
+            if isinstance(t, dict):
+                turns.append({"query": _clip_text(t.get("query"), 500), "answer": _clip_text(t.get("answer"), 6000)})
+    notes_raw = rec.get("notesUsed")
+    notes_used = [_clip_text(x, 100) for x in notes_raw[:5]] if isinstance(notes_raw, list) else []
+    try:
+        recent = max(0, min(int(rec.get("recent") or 0), 3650))
+    except (TypeError, ValueError):
+        recent = 0
+
+    return {
+        "id": rid,
+        "query": query,
+        "mode": mode,
+        "answer": _clip_text(rec.get("answer"), 30000),
+        "sources": clean_items(rec.get("sources"), 20),
+        "trace": clean_trace(rec.get("trace")),
+        "score": score,
+        "scoreQuery": _clip_text(rec.get("scoreQuery"), 500),
+        "refs": clean_items(rec.get("refs"), 3),
+        "notesUsed": notes_used,
+        "usage": usage,
+        "elapsed": elapsed,
+        "time": _clip_text(rec.get("time"), 32),
+        "turns": turns,
+        "sort": _clip_text(rec.get("sort"), 20),
+        "recent": recent,
+    }
+
+
+def _read_web_history_unlocked() -> list[dict[str, Any]]:
+    try:
+        if _WEB_HISTORY_FILE.is_file():
+            data = json.loads(_WEB_HISTORY_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [r for r in data if isinstance(r, dict)][:_WEB_HISTORY_LIMIT]
+    except Exception:
+        logging.exception("读取网页端历史失败")
+    return []
+
+
+def _write_web_history_unlocked(items: list[dict[str, Any]]) -> None:
+    _WEB_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _WEB_HISTORY_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(items[:_WEB_HISTORY_LIMIT], ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, _WEB_HISTORY_FILE)
+
+
+def _list_web_history() -> list[dict[str, Any]]:
+    with _WEB_HISTORY_LOCK:
+        return _read_web_history_unlocked()
+
+
+def _add_web_history(rec: dict[str, Any]) -> list[dict[str, Any]]:
+    with _WEB_HISTORY_LOCK:
+        items = [r for r in _read_web_history_unlocked() if str(r.get("id")) != str(rec["id"])]
+        items.insert(0, rec)
+        items = items[:_WEB_HISTORY_LIMIT]
+        _write_web_history_unlocked(items)
+        return items
+
+
+def _delete_web_history(item_id: str) -> list[dict[str, Any]]:
+    with _WEB_HISTORY_LOCK:
+        items = [r for r in _read_web_history_unlocked() if str(r.get("id")) != str(item_id)]
+        _write_web_history_unlocked(items)
+        return items
+
+
+def _clear_web_history() -> None:
+    with _WEB_HISTORY_LOCK:
+        _write_web_history_unlocked([])
+
+
+@app.get("/api/history")
+async def history_list() -> dict[str, Any]:
+    """网页端历史问答（服务端保存，换浏览器/清缓存也不丢）。"""
+    items = await asyncio.to_thread(_list_web_history)
+    return {"ok": True, "items": items, "limit": _WEB_HISTORY_LIMIT}
+
+
+@app.post("/api/history")
+async def history_add(body: dict[str, Any]) -> dict[str, Any]:
+    rec = _clean_history_record(body)
+    if rec is None:
+        return {"ok": False, "error": "记录无效：缺少 query"}
+    items = await asyncio.to_thread(_add_web_history, rec)
+    return {"ok": True, "count": len(items), "id": rec["id"]}
+
+
+@app.delete("/api/history")
+async def history_clear() -> dict[str, Any]:
+    await asyncio.to_thread(_clear_web_history)
+    return {"ok": True}
+
+
+@app.delete("/api/history/{item_id}")
+async def history_delete(item_id: str) -> dict[str, Any]:
+    items = await asyncio.to_thread(_delete_web_history, item_id)
+    return {"ok": True, "count": len(items)}
 
 
 @app.get("/api/env")

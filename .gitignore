@@ -13,6 +13,7 @@ venv/
 
 # 运行期数据
 data/history.json
+data/web_history.json
 *.log
 
 # 评测临时产物

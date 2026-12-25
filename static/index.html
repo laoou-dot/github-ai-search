@@ -461,6 +461,8 @@
   }
   .ghost-btn:hover { border-color: rgba(88, 166, 255, .55); color: var(--text); }
   .ghost-btn:disabled { opacity: .5; cursor: not-allowed; }
+  .export-btn { flex: none; }
+  .export-btn[hidden] { display: none; }
   .score-tip { margin: 0 2px 12px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
   .score-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(335px, 1fr)); gap: 13px; }
   .score-card {
@@ -711,6 +713,7 @@
             <span class="ctx-badge" id="ctxBadge" hidden></span>
             <span class="lesson-badge" id="lessonBadge" hidden></span>
           </span>
+          <button class="ghost-btn export-btn" id="exportBtn" type="button" hidden title="把当前回答或评分结果导出为 Markdown 报告">⬇ 导出报告</button>
           <div class="answer-status" id="answerStatus"><span class="pulse"></span><span id="statusText">正在理解问题…</span></div>
         </div>
         <div class="markdown" id="answerBody"></div>
@@ -779,12 +782,13 @@
   var sortSelect = $("sortSelect"), timeSelect = $("timeSelect");
   var scoreWrap = $("scoreWrap"), scoreCardsEl = $("scoreCards"), scoreCount = $("scoreCount"), selfWriteBtn = $("selfWriteBtn");
   var envBtn = $("envBtn"), envPop = $("envPop"), envBrief = $("envBrief"), envRows = $("envRows"), envRefresh = $("envRefresh");
+  var exportBtn = $("exportBtn");
 
   var HISTORY_KEY = "ghai_history_v1";
   var MODE_KEY = "ghai_mode_v1";
   var SORT_KEY = "ghai_sort_v1";
   var TIME_KEY = "ghai_time_v1";
-  var HISTORY_LIMIT = 20;
+  var HISTORY_LIMIT = 30;
 
   var CHIPS = {
     search: [
@@ -937,6 +941,7 @@
     state.startedAt = Date.now();
     if (state.mode === "score") state.turns = [];  // 打分是新一轮选型，不复用之前的对话上下文
     if (!opts.keepScore) clearScoreUI();
+    if (exportBtn) exportBtn.hidden = true;
     workspace.hidden = false;
     document.body.classList.add("searched");
     answerBody.innerHTML = '<div class="answer-placeholder"><span class="dots"><i></i><i></i><i></i></span><span>' + (state.mode === "score" ? "AI 正在检索候选项目并打分…" : "AI 正在理解你的问题…") + '</span></div>';
@@ -1080,6 +1085,138 @@
       + '</div></details>';
   }
 
+  /* ---------- 导出 Markdown 报告 ---------- */
+  function mdCell(v) {
+    return String(v == null ? "" : v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  }
+
+  function reportStamp() {
+    var d = new Date();
+    function p(n) { return n < 10 ? "0" + n : "" + n; }
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes());
+  }
+
+  function currentPrefsText() {
+    var parts = [];
+    if (sortSelect && sortSelect.value) parts.push("排序：" + sortSelect.options[sortSelect.selectedIndex].text);
+    if (timeSelect && timeSelect.value !== "0") parts.push("时间：" + timeSelect.options[timeSelect.selectedIndex].text);
+    return parts.join(" · ");
+  }
+
+  var REPORT_MODE_LABELS = { search: "找项目", teach: "教我实现", score: "打分选型", code: "参考写代码" };
+
+  function reportHeader(title) {
+    var meta = ["生成时间：" + new Date().toLocaleString(), "模式：" + (REPORT_MODE_LABELS[state.mode] || state.mode)];
+    if (state.usage && state.usage.total_tokens) meta.push("Token：" + state.usage.total_tokens);
+    var prefs = currentPrefsText();
+    if (prefs && state.mode !== "code") meta.push(prefs);
+    return ["# " + title, "", "> " + meta.join(" · "), ""];
+  }
+
+  function scoreReportLines() {
+    var sc = state.score || {};
+    var items = sc.items || [];
+    var dims = sc.dimensions || [
+      { key: "fit", label: "需求匹配", max: 30 },
+      { key: "popularity", label: "热度", max: 20 },
+      { key: "activity", label: "活跃", max: 20 },
+      { key: "learnability", label: "易读", max: 15 },
+      { key: "usability", label: "易上手", max: 15 }
+    ];
+    var L = [];
+    if (sc.summary) { L.push("## 结论", "", sc.summary, ""); }
+    L.push("## 候选对比", "");
+    L.push("| # | 项目 | 总分 | " + dims.map(function (d) { return d.label + "(" + d.max + ")"; }).join(" | ") + " | Stars | 语言 | 最近更新 |");
+    L.push("| --- | --- | --- | " + dims.map(function () { return "---"; }).join(" | ") + " | --- | --- | --- |");
+    items.forEach(function (it, i) {
+      var sc2 = it.scores || {};
+      L.push("| " + (i + 1) + " | [" + mdCell(it.title) + "](" + (it.url || "") + ")" + (it.recommended ? " 🎯" : "") + " | " + (it.total || 0) + " | "
+        + dims.map(function (d) { return (sc2[d.key] || 0); }).join(" | ") + " | " + fmtNum(it.stars) + " | " + mdCell(it.language || "-") + " | " + mdCell(it.updated_at || "-") + " |");
+    });
+    L.push("", "## 候选详情", "");
+    items.forEach(function (it, i) {
+      L.push("### " + (i + 1) + ". " + it.title + " — " + (it.total || 0) + "/100" + (it.recommended ? "（🎯 AI 推荐）" : ""));
+      L.push("");
+      L.push("- 链接：" + (it.url || ""));
+      L.push("- 语言：" + (it.language || "-") + " · ★ " + fmtNum(it.stars) + " · 更新于 " + (it.updated_at || "-") + (it.days_ago != null ? "（" + it.days_ago + " 天前）" : ""));
+      if (it.reason) L.push("- 理由：" + it.reason);
+      if ((it.pros || []).length) { L.push("- 优点："); it.pros.forEach(function (p) { L.push("  - " + p); }); }
+      if ((it.risks || []).length) { L.push("- 注意："); it.risks.forEach(function (p) { L.push("  - " + p); }); }
+      if (it.best_for) L.push("- 适合：" + it.best_for);
+      var run = it.runnability || {}, fit = it.env_fit || {};
+      if (run.effort || fit.verdict) {
+        var eff = ({ low: "低", medium: "中", high: "高" })[run.effort] || "未知";
+        L.push("- 上手难度：" + eff + (fit.verdict ? "（对你本机：" + fit.verdict + "）" : ""));
+        var details = [];
+        if (run.dep_weight) details.push("依赖：" + (({ light: "轻", medium: "中", heavy: "重" })[run.dep_weight] || run.dep_weight) + (run.deps_count ? "（" + run.deps_count + " 个）" : ""));
+        if (run.install) details.push("安装：`" + run.install + "`");
+        if (run.has_examples !== undefined && run.has_examples !== null) details.push("示例：" + (run.has_examples ? "有" : "未见"));
+        if (run.requires_gpu) details.push("需要 GPU");
+        if (run.requires_api_key) details.push("需要 API Key：" + ((run.api_key_hints || []).join("、") || "按 README 配置"));
+        if ((run.external_services || []).length) details.push("外部服务：" + run.external_services.join("、"));
+        if (details.length) L.push("  - " + details.join("；"));
+        (fit.blockers || []).forEach(function (b) { L.push("  - 需补齐：" + b); });
+        (fit.notes || []).forEach(function (b) { L.push("  - 提示：" + b); });
+      }
+      L.push("");
+    });
+    return L;
+  }
+
+  function answerReportLines() {
+    var L = ["## 回答", "", (state.answerText || "").trim(), ""];
+    if ((state.sources || []).length) {
+      L.push("## 引用来源", "");
+      state.sources.forEach(function (s, i) {
+        var meta = [];
+        if (s.stars != null && s.kind === "repo") meta.push("★ " + fmtNum(s.stars));
+        if (s.language) meta.push(s.language);
+        if (s.updated_at) meta.push("更新于 " + s.updated_at);
+        if (s.state && s.kind === "issue") meta.push(s.state);
+        L.push((i + 1) + ". **" + (s.title || "") + "**" + (meta.length ? " — " + meta.join(" · ") : ""));
+        L.push("   " + (s.url || ""));
+        if (s.description) L.push("   " + s.description);
+      });
+      L.push("");
+    }
+    if ((state.trace || []).length) {
+      L.push("## 调用轨迹", "");
+      state.trace.forEach(function (t, i) {
+        var a = "";
+        try { a = JSON.stringify(t.args || {}); } catch (e) {}
+        L.push((i + 1) + ". " + (t.label || t.name || "工具") + (a && a !== "{}" ? " `" + a + "`" : ""));
+      });
+      L.push("");
+    }
+    return L;
+  }
+
+  function buildReport() {
+    if (state.mode === "score" && state.score && (state.score.items || []).length) {
+      return reportHeader("GitHub 选型报告：" + state.query).concat(scoreReportLines()).join("\n") + "\n";
+    }
+    if (!state.answerText && !(state.sources || []).length) return "";
+    var title = state.mode === "teach" ? "GitHub 教学笔记：" : state.mode === "code" ? "AI 代码方案：" : "GitHub AI 搜索报告：";
+    return reportHeader(title + state.query).concat(answerReportLines()).join("\n") + "\n";
+  }
+
+  function exportReport() {
+    var md = buildReport();
+    if (!md) return;
+    var kind = state.mode === "score" ? "选型报告" : state.mode === "teach" ? "教学笔记" : state.mode === "code" ? "代码方案" : "搜索报告";
+    var blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "GitHub-AI搜索-" + kind + "-" + reportStamp() + ".md";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  if (exportBtn) exportBtn.addEventListener("click", exportReport);
+
   function renderScore() {
     var sc = state.score;
     if (!sc || !sc.items || !sc.items.length) { scoreWrap.hidden = true; scoreCardsEl.innerHTML = ""; return; }
@@ -1162,7 +1299,9 @@
     return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
 
-  function loadHistory() {
+  var historyCache = [];
+
+  function readLocalHistory() {
     try {
       var raw = localStorage.getItem(HISTORY_KEY);
       var list = raw ? JSON.parse(raw) : [];
@@ -1170,22 +1309,59 @@
     } catch (e) { return []; }
   }
 
-  function saveHistory(list) {
+  function writeLocalHistory(list) {
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, HISTORY_LIMIT))); } catch (e) { /* 存储空间不足时忽略 */ }
   }
 
-  function pushHistory(record) {
-    var list = loadHistory();
-    list.unshift(record);
-    saveHistory(list);
+  function loadHistory() { return historyCache; }
+
+  /* 服务端（data/web_history.json）为准，localStorage 仅作首屏缓存与后端不可用时的兜底 */
+  function refreshHistory() {
+    return fetch("/api/history")
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok && Array.isArray(d.items)) {
+          historyCache = d.items;
+          writeLocalHistory(historyCache);
+          renderHistory();
+        }
+      })
+      .catch(function () { /* 后端不可用时沿用本地缓存 */ });
+  }
+
+  function saveHistory(list) {
+    historyCache = list.slice(0, HISTORY_LIMIT);
+    writeLocalHistory(historyCache);
     renderHistory();
+  }
+
+  function pushHistory(record) {
+    historyCache.unshift(record);
+    historyCache = historyCache.slice(0, HISTORY_LIMIT);
+    writeLocalHistory(historyCache);
+    renderHistory();
+    fetch("/api/history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(record)
+    }).catch(function () { /* 服务端保存失败时本地缓存仍可用 */ });
+  }
+
+  function deleteHistory(id) {
+    saveHistory(historyCache.filter(function (h) { return String(h.id) !== String(id); }));
+    fetch("/api/history/" + encodeURIComponent(id), { method: "DELETE" }).catch(function () {});
+  }
+
+  function clearAllHistory() {
+    saveHistory([]);
+    fetch("/api/history", { method: "DELETE" }).catch(function () {});
   }
 
   function renderHistory() {
     var list = loadHistory();
     histCount.textContent = String(list.length);
     if (!list.length) {
-      historyList.innerHTML = '<div class="drawer-empty">还没有历史问答。<br>每次提问完成后会自动保存在本机浏览器里，最多保留 ' + HISTORY_LIMIT + ' 条。</div>';
+      historyList.innerHTML = '<div class="drawer-empty">还没有历史问答。<br>每次提问完成后会自动保存到本机服务端（data/web_history.json），最多保留 ' + HISTORY_LIMIT + ' 条。</div>';
       return;
     }
     historyList.innerHTML = list.map(function (h) {
@@ -1222,6 +1398,11 @@
     state.notesSaved = "";
     state.usage = rec.usage || null;
     state.score = rec.score || null;
+    if (rec.sort && sortSelect && sortSelect.querySelector('option[value="' + rec.sort + '"]')) sortSelect.value = rec.sort;
+    if (rec.recent !== undefined && timeSelect) {
+      var rv = String(parseInt(rec.recent, 10) || 0);
+      if (timeSelect.querySelector('option[value="' + rv + '"]')) timeSelect.value = rv;
+    }
     state.scoreQuery = rec.scoreQuery || rec.query || "";
     state.refs = rec.refs || [];
     state.codeRef = rec.codeRef || null;
@@ -1245,6 +1426,7 @@
     renderTrace();
     updateBadge();
     updateContextUI();
+    if (exportBtn) exportBtn.hidden = false;
     setStatus("历史记录 · 用时 " + (rec.elapsed || "-") + "s" + (state.usage && state.usage.total_tokens ? " · " + fmtTok(state.usage.total_tokens) + " tokens" : ""), "done");
     closeDrawer();
     workspace.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1424,6 +1606,7 @@
     setSearchBtnIdle();
     var secs = ((Date.now() - state.startedAt) / 1000).toFixed(1);
     if (ok) {
+      if (exportBtn) exportBtn.hidden = false;
       if (!state.answerText) {
         state.answerText = state.mode === "score" ? "评分完成，请查看下方的候选项目。" : "本次没有生成回答内容，请换个问法再试一次。";
       }
@@ -1443,6 +1626,8 @@
           sources: [],
           trace: state.trace,
           usage: state.usage,
+          sort: sortSelect ? sortSelect.value : "",
+          recent: timeSelect ? (parseInt(timeSelect.value, 10) || 0) : 0,
           turns: []
         });
         updateContextUI();
@@ -1463,6 +1648,8 @@
         query: state.query,
         mode: state.mode,
         notesUsed: state.notesUsed.slice(),
+        sort: sortSelect ? sortSelect.value : "",
+        recent: timeSelect ? (parseInt(timeSelect.value, 10) || 0) : 0,
         time: formatTime(new Date()),
         elapsed: secs,
         answer: state.answerText,
@@ -1623,8 +1810,7 @@
   drawerMask.addEventListener("click", closeDrawer);
 
   clearHistoryBtn.addEventListener("click", function () {
-    saveHistory([]);
-    renderHistory();
+    clearAllHistory();
   });
 
   historyList.addEventListener("click", function (e) {
@@ -1632,8 +1818,7 @@
     if (del) {
       e.stopPropagation();
       var id = del.getAttribute("data-del");
-      saveHistory(loadHistory().filter(function (h) { return String(h.id) !== String(id); }));
-      renderHistory();
+      deleteHistory(id);
       return;
     }
     var item = e.target.closest(".hist-item");
@@ -1734,7 +1919,9 @@
     if (savedMode === "teach" || savedMode === "score" || savedMode === "search") state.mode = savedMode;
   } catch (err) { /* 忽略 */ }
 
+  historyCache = readLocalHistory();
   renderHistory();
+  refreshHistory();
   applyModeUI();
   initFilters();
   loadEnv(false);

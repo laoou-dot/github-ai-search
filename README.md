@@ -22,8 +22,9 @@
 - **调用轨迹可视化**：右侧时间线实时显示每一步调用了什么工具、参数是什么、命中多少条
 - **多轮追问**：同一个对话里继续提问会自动带上最近 6 轮上下文（后端 `/api/chat` 接收 `history` 参数，Streamlit 面板走 `run_agent(query, history)`）。追问可以直接基于上文回答（如“这几个里哪个最适合新手？”），需要新信息时 Agent 仍会再调工具；追问未调工具时自动沿用上一轮的来源卡片，引用编号仍可点击。顶栏「新对话」/ 侧边栏「🆕 新对话」可随时清空上下文；回看历史记录会同时恢复当时的对话上下文，可以接着追问。
 - **历史问答**：
-  - 原生网页版：顶栏「历史」按钮打开抽屉，记录保存在浏览器 `localStorage`（最多 20 条），点击可回看当时的回答、来源卡片和调用轨迹，支持单条删除与清空
+  - 原生网页版：顶栏「历史」按钮打开抽屉，记录保存在服务端 `data/web_history.json`（最多 30 条，浏览器 `localStorage` 仅作首屏缓存与兜底），换浏览器或清缓存也不丢；点击可回看当时的回答、来源卡片、评分结果和调用轨迹，并恢复当时的排序 / 时间选择；支持单条删除与清空
   - Streamlit 面板：侧边栏「历史问答」列表，记录持久化到 `data/history.json`（最多 30 条），重启面板后仍可回看
+- **导出 Markdown 报告**：回答卡片右上角「⬇ 导出报告」把当前结果下载为 `.md`——搜索 / 教学 / 写代码模式导出回答 + 引用来源 + 调用轨迹；打分选型导出结论 + 候选对比表 + 每个候选的维度分、优缺点、上手难度与本机缺口
 
 ## 快速开始
 
@@ -83,6 +84,7 @@ GitHub-AI搜索/
 ├── streamlit_app.py    # Streamlit 可视化面板（复用 app.run_agent）
 ├── .streamlit/config.toml  # Streamlit 暗色主题与端口配置
 ├── data/history.json   # Streamlit 面板的历史问答（首次提问后自动生成）
+├── data/web_history.json  # 原生网页版的历史问答（首次提问后自动生成，最多 30 条）
 ├── data/lessons.json   # 教学经验卡片（首次教学后自动生成，最多 80 张）
 ├── requirements.txt
 ├── .env.example
@@ -95,6 +97,9 @@ GitHub-AI搜索/
 - `GET /`：前端页面
 - `GET /api/health`：检查模型与 Token 状态、可用工具、模式列表、评分维度、经验卡片数量
 - `GET /api/env`：本机环境探测结果（`?refresh=1` 强制重新检测）；只返回能力与密钥变量名，不含任何密钥取值
+- `GET /api/history`：网页端历史问答列表（服务端保存，最多 30 条）
+- `POST /api/history`：保存一条历史记录（字段白名单 + 长度裁剪后写入 `data/web_history.json`）
+- `DELETE /api/history/{id}`：删除单条记录；`DELETE /api/history`：清空全部
 - `POST /api/chat`：SSE 流式问答，请求体 `{"query": "...", "history": [{"query": "上一轮问题", "answer": "上一轮回答"}], "mode": "search", "sort": "stars", "recent": 365}`（`history` 可省略，最多取最近 6 轮；`sort` 可选 `stars` / `updated` / `best-match`，`recent` 为只保留最近 N 天内有推送的仓库，0 表示不限）
   - `mode` 取值：`search`（找项目）、`teach`（教我实现）、`score`（打分选型，走 `run_score`）、`code`（参考写代码）
   - `code` 模式额外接收 `refs`：用户选定的参考仓库数组（如 `[{"title": "owner/repo", "url": "...", "stars": 1234}]`）；`refs` 为空表示都不参考、直接写
