@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **自然语言搜索**：中文描述需求，AI 自动转成英文检索词，支持按 star / 最近更新 / 相关度排序
+- **自然语言搜索**：中文描述需求，AI 自动转成英文检索词，支持按 star / 最近更新 / 相关度排序；搜索框下方有「排序」「时间」两个下拉（近半年 / 近一年 / 近两年内有更新），选择会记住并在工具层强制生效（`sort` 与 `pushed:>` 限定符），模型不能自行改掉
 - **多工具 Agent**：`search_repositories`、`search_issues`、`get_repo_readme`，教学模式额外使用 `get_repo_tree`（看仓库目录）、`get_file_content`（读源码文件），配置 `GITHUB_TOKEN` 后还会启用 `search_code`
 - **教学模式（教我实现）**：用户不懂某个项目/功能怎么实现时，切到「🎓 教我实现」模式，AI 会搜索可参考的开源项目 → 读 README → 看目录结构 → 读关键源码，最后按「一句话思路 / 可参考项目 / 实现步骤 / 最小代码骨架 / 常见坑」给出教学，代码片段注明 `参考自 owner/repo: path`
 - **经验卡片（省 token）**：每次教学回答会自动提炼成短卡片（要点 + 步骤 + 参考仓库）存到 `data/lessons.json`；下次问到相似主题时自动检索命中并注入上下文，同时把工具轮数收紧为最多 1 轮补查，重复主题通常不再检索、直接复用（实测同一主题第二次提问从 7 次工具调用 / 70s 降到 0-2 次 / 4-5s）。工具结果另有 10 分钟进程内缓存，重复调用不再请求 GitHub
@@ -95,7 +95,7 @@ GitHub-AI搜索/
 - `GET /`：前端页面
 - `GET /api/health`：检查模型与 Token 状态、可用工具、模式列表、评分维度、经验卡片数量
 - `GET /api/env`：本机环境探测结果（`?refresh=1` 强制重新检测）；只返回能力与密钥变量名，不含任何密钥取值
-- `POST /api/chat`：SSE 流式问答，请求体 `{"query": "...", "history": [{"query": "上一轮问题", "answer": "上一轮回答"}], "mode": "search"}`（`history` 可省略，最多取最近 6 轮）
+- `POST /api/chat`：SSE 流式问答，请求体 `{"query": "...", "history": [{"query": "上一轮问题", "answer": "上一轮回答"}], "mode": "search", "sort": "stars", "recent": 365}`（`history` 可省略，最多取最近 6 轮；`sort` 可选 `stars` / `updated` / `best-match`，`recent` 为只保留最近 N 天内有推送的仓库，0 表示不限）
   - `mode` 取值：`search`（找项目）、`teach`（教我实现）、`score`（打分选型，走 `run_score`）、`code`（参考写代码）
   - `code` 模式额外接收 `refs`：用户选定的参考仓库数组（如 `[{"title": "owner/repo", "url": "...", "stars": 1234}]`）；`refs` 为空表示都不参考、直接写
 

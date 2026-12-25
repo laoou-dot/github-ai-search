@@ -204,6 +204,67 @@ def _tool_cache_key(name: str, args: dict[str, Any]) -> str:
     return name + "|" + json.dumps(args, ensure_ascii=False, sort_keys=True)
 
 
+# ---------- 检索偏好：前端可选的排序方式与时间范围 ----------
+VALID_SORTS = ("stars", "updated", "best-match")
+SORT_LABELS = {
+    "stars": "按星标数从高到低",
+    "updated": "按最近更新时间从新到旧",
+    "best-match": "按 GitHub 相关度综合排序",
+}
+RECENT_CHOICES = {0: "不限", 180: "近半年", 365: "近一年", 730: "近两年"}
+
+
+def _parse_search_opts(body: dict[str, Any]) -> dict[str, Any]:
+    """校验前端传来的 sort / recent（天数），空值表示不干预（沿用模型自己的选择）。"""
+    raw_sort = str(body.get("sort") or "").strip().lower()
+    sort = raw_sort if raw_sort in VALID_SORTS else ""
+    try:
+        recent = int(body.get("recent") or 0)
+    except (TypeError, ValueError):
+        recent = 0
+    recent = max(0, min(recent, 3650))
+    pushed_since = ""
+    if recent:
+        pushed_since = time.strftime("%Y-%m-%d", time.localtime(time.time() - recent * 86400))
+    return {"sort": sort, "recent": recent, "pushed_since": pushed_since}
+
+
+def _apply_search_prefs(name: str, args: dict[str, Any], opts: dict[str, Any] | None) -> dict[str, Any]:
+    """在工具层强制应用排序与时间偏好，避免模型自行改掉用户的选择。"""
+    if name != "search_repositories" or not opts:
+        return args
+    sort = opts.get("sort") or ""
+    since = opts.get("pushed_since") or ""
+    if not sort and not since:
+        return args
+    out = dict(args)
+    if sort:
+        out["sort"] = sort
+    if since:
+        q = str(out.get("query") or "").strip()
+        if "pushed:" not in q and "created:" not in q:
+            out["query"] = (q + f" pushed:>{since}").strip()
+    return out
+
+
+def _search_pref_note(opts: dict[str, Any] | None) -> str:
+    """把用户选择写进系统提示，让模型解释结果范围且不自行改动。"""
+    if not opts:
+        return ""
+    parts: list[str] = []
+    if opts.get("sort"):
+        parts.append("排序=" + SORT_LABELS.get(opts["sort"], opts["sort"]))
+    if opts.get("pushed_since"):
+        parts.append(f"时间={opts.get('recent')} 天内有推送（pushed:>{opts['pushed_since']}）")
+    if not parts:
+        return ""
+    return (
+        "\n\n---\n【用户检索偏好】" + "；".join(parts) + "。"
+        "工具层已按此偏好强制过滤 search_repositories 的结果（sort 与 pushed 条件自动生效），"
+        "不要在 query 里重复添加时间限定，也不要更改排序；只在最终回答开头用一句话说明本次结果的排序方式与时间范围，中间轮次不要重复说明。"
+    )
+
+
 def _history_messages(history: Any) -> list[dict[str, str]]:
     """把前端传来的多轮历史整理成 OpenAI 消息格式（只取最近 6 轮，控制 token）。"""
     messages: list[dict[str, str]] = []
@@ -435,6 +496,7 @@ async def run_agent(
     history: list[dict[str, Any]] | None = None,
     mode: str = "search",
     refs: list[dict[str, Any]] | None = None,
+    search_opts: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Agent 主循环：思考 -> 调工具 -> 再思考 -> 流式作答。
 
@@ -476,7 +538,7 @@ async def run_agent(
         tool_schemas = TEACH_TOOL_SCHEMAS if is_teach else SEARCH_TOOL_SCHEMAS
         max_rounds = config.MAX_TEACH_ROUNDS if is_teach else config.MAX_AGENT_ROUNDS
         messages = [
-            {"role": "system", "content": system_content},
+            {"role": "system", "content": system_content + _search_pref_note(search_opts)},
             *_history_messages(history),
             {"role": "user", "content": query},
         ]
@@ -590,6 +652,7 @@ async def run_agent(
                             args = {}
                     except json.JSONDecodeError:
                         args = {}
+                    args = _apply_search_prefs(name, args, search_opts)
 
                     yield sse(
                         {
@@ -761,7 +824,11 @@ def _normalize_scored(data: Any, candidates: list[dict[str, Any]]) -> list[dict[
     return items
 
 
-async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> AsyncIterator[str]:
+async def run_score(
+    query: str,
+    history: list[dict[str, Any]] | None = None,
+    search_opts: dict[str, Any] | None = None,
+) -> AsyncIterator[str]:
     """打分选型模式。
 
     第一步（省 token 的关键）：只让模型做「搜仓库 + 读几个 README」的轻量检索，不让它写长回答；
@@ -774,7 +841,7 @@ async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> 
 
     today = time.strftime("%Y-%m-%d")
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": SCORE_PROMPT.format(today=today)},
+        {"role": "system", "content": SCORE_PROMPT.format(today=today) + _search_pref_note(search_opts)},
         *_history_messages(history),
         {"role": "user", "content": query},
     ]
@@ -845,6 +912,7 @@ async def run_score(query: str, history: list[dict[str, Any]] | None = None) -> 
                             args = {}
                     except json.JSONDecodeError:
                         args = {}
+                    args = _apply_search_prefs(name, args, search_opts)
 
                     yield sse(
                         {
@@ -1064,12 +1132,13 @@ async def chat(body: dict[str, Any]) -> StreamingResponse:
     history = body.get("history") if isinstance(body.get("history"), list) else []
     raw_mode = body.get("mode")
     mode = raw_mode if raw_mode in ("teach", "score", "code") else "search"
+    search_opts = _parse_search_opts(body)
 
     if mode == "score":
-        stream = run_score(query[:500], history)
+        stream = run_score(query[:500], history, search_opts)
     else:
         refs = body.get("refs") if isinstance(body.get("refs"), list) else []
-        stream = run_agent(query[:500], history, mode, refs)
+        stream = run_agent(query[:500], history, mode, refs, search_opts)
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
